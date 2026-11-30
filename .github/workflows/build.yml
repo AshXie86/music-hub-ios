@@ -1,0 +1,56 @@
+name: Build iOS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          ls /Applications | grep -i xcode
+          LATEST=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          echo "Using $LATEST"
+          sudo xcode-select -s "$LATEST/Contents/Developer"
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i ios || true
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build (unsigned, generic iOS device)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project MusicHub.xcodeproj \
+            -scheme MusicHub \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/MusicHub.xcarchive \
+            archive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS=""
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p build/Payload
+          cp -r "build/MusicHub.xcarchive/Products/Applications/MusicHub.app" build/Payload/
+          cd build
+          zip -qry MusicHub.ipa Payload
+          ls -lh MusicHub.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MusicHub-ipa
+          path: build/MusicHub.ipa
+          retention-days: 14

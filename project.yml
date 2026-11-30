@@ -1,0 +1,24 @@
+name: MusicHub
+options:
+  bundleIdPrefix: com.ash.musichub
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.10"
+targets:
+  MusicHub:
+    type: application
+    platform: iOS
+    sources:
+      - path: MusicHub/Sources
+    info:
+      path: MusicHub/Info.plist
+      properties:
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIBackgroundModes:
+          - audio
+        CFBundleDisplayName: MusicHub
