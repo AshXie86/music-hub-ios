@@ -18,6 +18,8 @@ final class PlayerManager: ObservableObject {
     private let player = AVQueuePlayer()
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
+    /// 当前取流任务句柄：新播放/切歌时取消上一个，防止旧响应覆盖新曲目
+    private var loadTask: Task<Void, Never>?
 
     private init() {
         configureAudioSession()
@@ -51,6 +53,13 @@ final class PlayerManager: ObservableObject {
     }
 
     func togglePlayPause() {
+        // 取流进行中不响应：此时 player 里仍是上一首的 item，操作它会造成状态错位
+        guard !isLoadingStream else { return }
+        // 上次取流失败（有 currentTrack 但无 item）：点播放 = 重试取流
+        if player.currentItem == nil {
+            if let track = currentTrack { loadAndPlay(track) }
+            return
+        }
         if isPlaying {
             player.pause()
             isPlaying = false
@@ -80,6 +89,9 @@ final class PlayerManager: ObservableObject {
     }
 
     func stop() {
+        loadTask?.cancel()
+        loadTask = nil
+        isLoadingStream = false
         player.removeAllItems()
         player.pause()
         isPlaying = false
@@ -91,6 +103,10 @@ final class PlayerManager: ObservableObject {
 
     // MARK: 核心：取流并播放
     private func loadAndPlay(_ track: Track) {
+        // 取消上一次尚未完成的取流：快速连点/切歌时，旧响应不得覆盖新曲目
+        loadTask?.cancel()
+        loadTask = nil
+
         currentTrack = track
         isLoadingStream = true
         errorText = nil
@@ -98,9 +114,11 @@ final class PlayerManager: ObservableObject {
         duration = Double(track.durationMs) / 1000
         isPlaying = false
 
-        Task {
+        loadTask = Task {
             do {
                 let url = try await APIClient.shared.streamURL(track: track)
+                // 等待期间已被更新的 play/next 取代：丢弃本次结果，不动 player
+                guard !Task.isCancelled else { return }
                 let item = AVPlayerItem(url: url)
                 player.removeAllItems()
                 player.replaceCurrentItem(with: item)
@@ -109,10 +127,14 @@ final class PlayerManager: ObservableObject {
                 isLoadingStream = false
                 updateNowPlayingInfo()
             } catch {
+                guard !Task.isCancelled else { return }
+                // 取流失败：清掉旧 item，避免"点播放 → 上一首复活"；togglePlayPause 会走重试路径
+                player.removeAllItems()
                 isLoadingStream = false
                 errorText = error.localizedDescription
                 updateNowPlayingInfo()
             }
+            loadTask = nil
         }
     }
 
