@@ -2,9 +2,18 @@ import SwiftUI
 
 @main
 struct MusicHubApp: App {
+    @ObservedObject var player = PlayerManager.shared
+
     var body: some Scene {
         WindowGroup {
             RootTabView()
+                .environmentObject(player)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    MiniPlayerBar()
+                }
+                .sheet(isPresented: $player.showFullPlayer) {
+                    FullPlayerView()
+                }
         }
     }
 }

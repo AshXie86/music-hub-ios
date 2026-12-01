@@ -20,6 +20,9 @@ struct HomeView: View {
                             } else {
                                 ForEach(dailyTracks.prefix(10)) { track in
                                     TrackRow(track: track)
+                                        .onTapGesture {
+                                            PlayerManager.shared.play(track, in: dailyTracks)
+                                        }
                                 }
                             }
                         }
@@ -135,6 +138,9 @@ struct SearchView: View {
                 }
                 ForEach(tracks) { track in
                     TrackRow(track: track)
+                        .onTapGesture {
+                            PlayerManager.shared.play(track, in: tracks)
+                        }
                 }
                 if searching {
                     ProgressRow()
