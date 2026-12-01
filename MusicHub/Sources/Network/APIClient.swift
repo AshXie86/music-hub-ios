@@ -13,6 +13,15 @@ enum APIError: LocalizedError {
         case .server(let msg): return msg
         }
     }
+
+    /// 非 200 响应：能解出服务端包络就透出它的 message（如 401 的 token 说明），否则退回 HTTP 状态码
+    static func from(_ http: HTTPURLResponse, data: Data) -> APIError {
+        if let envelope = try? JSONDecoder().decode(APIEnvelope<String>.self, from: data),
+           let message = envelope.message, !message.isEmpty {
+            return .server(message)
+        }
+        return .http(http.statusCode)
+    }
 }
 
 // MARK: - 服务端 API 客户端（契约见 music-aggregator-design.md §3）
@@ -48,7 +57,7 @@ final class APIClient {
 
         let (data, resp) = try await session.data(for: req)
         if let http = resp as? HTTPURLResponse, http.statusCode != 200 {
-            throw APIError.http(http.statusCode)
+            throw APIError.from(http, data: data)
         }
         let envelope = try JSONDecoder().decode(APIEnvelope<T>.self, from: data)
         if envelope.code != 0 {
@@ -112,10 +121,12 @@ final class APIClient {
         guard let url = comps.url else { throw APIError.notConfigured }
         var req = URLRequest(url: url)
         req.setValue(token, forHTTPHeaderField: "x-api-token")
+        // 只要 302 后的最终地址，不要音频正文：CDN 支持 Range，只取 1 字节
+        //（否则 URLSession 会把整首歌下完再丢掉，再让 AVPlayer 重下一遍）。服务端的错误 JSON 不受 Range 影响
+        req.setValue("bytes=0-0", forHTTPHeaderField: "Range")
         let (data, resp) = try await session.data(for: req)
         if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
-            let envelope = try? JSONDecoder().decode(APIEnvelope<String>.self, from: data)
-            throw APIError.server(envelope?.message ?? "取流失败（HTTP \(http.statusCode)）")
+            throw APIError.from(http, data: data)
         }
         guard let finalURL = resp.url else { throw APIError.server("取流失败：无有效地址") }
         return finalURL

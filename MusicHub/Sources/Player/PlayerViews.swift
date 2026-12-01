@@ -165,6 +165,8 @@ struct FullPlayerView: View {
                             .frame(width: 76, height: 76)
                             .background(.ultraThinMaterial, in: Circle())
                     }
+                    // 取流中 player 里还是上一首的 item，此时点击只能作壁上观
+                    .disabled(player.isLoadingStream)
 
                     Button {
                         player.playNext()

@@ -52,13 +52,18 @@ struct HomeView: View {
         guard APIClient.shared.isConfigured else { return }
         loading = true
         errorText = nil
+        // 两个请求各自成败：每日推荐需要登录态、失败是常态，不能连坐推荐歌单（它有匿名降级）
+        async let songs = APIClient.shared.recommendSongs()
+        async let pls = APIClient.shared.recommendPlaylists()
         do {
-            async let songs = APIClient.shared.recommendSongs()
-            async let pls = APIClient.shared.recommendPlaylists()
             dailyTracks = try await songs
-            playlists = try await pls
         } catch {
             errorText = error.localizedDescription
+        }
+        do {
+            playlists = try await pls
+        } catch {
+            errorText = errorText ?? error.localizedDescription
         }
         loading = false
     }
@@ -133,13 +138,18 @@ struct LibraryView: View {
 
     private func load() async {
         guard APIClient.shared.isConfigured else { return }
+        // 各自成败：歌单失败不应连坐账号信息，反之亦然
+        async let pls = APIClient.shared.playlists()
+        async let acc = APIClient.shared.account()
         do {
-            async let pls = APIClient.shared.playlists()
-            async let acc = APIClient.shared.account()
             playlists = try await pls
-            account = try await acc
         } catch {
             errorText = error.localizedDescription
+        }
+        do {
+            account = try await acc
+        } catch {
+            errorText = errorText ?? error.localizedDescription
         }
     }
 }
@@ -235,8 +245,10 @@ struct SettingsView: View {
         resultText = nil
         do {
             let s = try await APIClient.shared.serverStatus()
+            // status 端点免鉴权：再用一次带 token 的真实请求确认 token 正确（错了会带服务端中文提示）
+            let account = try await APIClient.shared.account()
             resultOK = true
-            resultText = "已连接 \(s.name) v\(s.version)，可用平台：\(s.providers.joined(separator: "、"))"
+            resultText = "已连接 \(s.name) v\(s.version)，可用平台：\(s.providers.joined(separator: "、"))；token 有效，网易云\(account.loggedIn ? "已登录" : "未登录")"
         } catch {
             resultOK = false
             resultText = error.localizedDescription

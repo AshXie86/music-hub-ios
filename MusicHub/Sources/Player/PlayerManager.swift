@@ -8,7 +8,8 @@ final class PlayerManager: ObservableObject {
 
     @Published var currentTrack: Track?
     @Published var queue: [Track] = []
-    @Published var isPlaying = false
+    /// 播放意图：由 player.timeControlStatus 派生（.playing / .waiting 都算"在播"），不再手工维护
+    @Published private(set) var isPlaying = false
     @Published var currentTime: Double = 0
     @Published var duration: Double = 0
     @Published var isLoadingStream = false
@@ -20,6 +21,15 @@ final class PlayerManager: ObservableObject {
     private var endObserver: NSObjectProtocol?
     /// 当前取流任务句柄：新播放/切歌时取消上一个，防止旧响应覆盖新曲目
     private var loadTask: Task<Void, Never>?
+    /// 已成功装载的 item：时间回调/播完回调只认它，过滤换曲期间旧 item 的残留事件
+    private var loadedItem: AVPlayerItem?
+    private var timeStatusObservation: NSKeyValueObservation?
+    private var itemStatusObservation: NSKeyValueObservation?
+    private var interruptionObserver: NSObjectProtocol?
+    private var routeChangeObserver: NSObjectProtocol?
+    /// 用户播放意图：主动播放=true，主动暂停/停止/失败=false；系统替我们暂停（来电/拔耳机）时保持不变，
+    /// 用于中断结束后判断是否应恢复——不依赖"系统先暂停还是先发通知"的顺序
+    private var wantsToPlay = false
 
     private init() {
         configureAudioSession()
@@ -28,8 +38,77 @@ final class PlayerManager: ObservableObject {
 
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main
+        ) { [weak self] note in
+            // object: nil 会收到进程内所有 item 的播完通知；只认当前已装载的 item，
+            // 避免已被移除的旧 item 误触发切歌
+            guard let item = note.object as? AVPlayerItem else { return }
+            Task { @MainActor in
+                guard let self, item === self.loadedItem else { return }
+                self.playNext(auto: true)
+            }
+        }
+
+        // 播放状态以 player 为唯一事实来源（KVO 回调可能在任意线程，统一跳回主线程）
+        timeStatusObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor in self?.syncPlayState() }
+        }
+
+        // 中断（来电 / Siri / 其他 app 抢占）：系统会替我们暂停；结束时若系统允许且之前在播则恢复
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            Task { @MainActor in self?.handleInterruption(note) }
+        }
+
+        // 路由变化（拔耳机 / 连蓝牙）：AVPlayer 自己会暂停，这里只保证 isPlaying 跟着同步
+        routeChangeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.playNext(auto: true) }
+            Task { @MainActor in self?.syncPlayState() }
+        }
+    }
+
+    // MARK: 状态同步
+    /// .playing 与 .waitingToPlayAtSpecifiedRate（缓冲中但有播放意图）都算"在播"
+    private func syncPlayState() {
+        isPlaying = player.timeControlStatus != .paused
+    }
+
+    private func handleInterruption(_ note: Notification) {
+        guard let info = note.userInfo,
+              let typeRaw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
+        switch type {
+        case .began:
+            player.pause()
+        case .ended:
+            let optionsRaw = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
+            if wantsToPlay, options.contains(.shouldResume), currentTrack != nil {
+                player.play()
+            }
+        @unknown default:
+            break
+        }
+    }
+
+    /// item 装载失败（CDN 拒绝 / 网络断 / 格式问题）：显式暴露错误，而不是让 UI 停在"假播放"
+    private func handleItemStatus(_ item: AVPlayerItem) {
+        guard item === loadedItem else { return }
+        switch item.status {
+        case .failed:
+            itemStatusObservation = nil
+            loadedItem = nil
+            wantsToPlay = false
+            player.removeAllItems()
+            isLoadingStream = false
+            errorText = item.error?.localizedDescription ?? "音频加载失败"
+            syncPlayState()
+            updateNowPlayingInfo()
+        case .readyToPlay, .unknown:
+            break
+        @unknown default:
+            break
         }
     }
 
@@ -60,13 +139,13 @@ final class PlayerManager: ObservableObject {
             if let track = currentTrack { loadAndPlay(track) }
             return
         }
+        wantsToPlay = !isPlaying
         if isPlaying {
             player.pause()
-            isPlaying = false
         } else {
             player.play()
-            isPlaying = true
         }
+        syncPlayState()
         updateNowPlayingInfo()
     }
 
@@ -92,12 +171,15 @@ final class PlayerManager: ObservableObject {
         loadTask?.cancel()
         loadTask = nil
         isLoadingStream = false
+        wantsToPlay = false
+        itemStatusObservation = nil
+        loadedItem = nil
         player.removeAllItems()
         player.pause()
-        isPlaying = false
         currentTrack = nil
         currentTime = 0
         duration = 0
+        syncPlayState()
         updateNowPlayingInfo()
     }
 
@@ -112,26 +194,36 @@ final class PlayerManager: ObservableObject {
         errorText = nil
         currentTime = 0
         duration = Double(track.durationMs) / 1000
-        isPlaying = false
 
         loadTask = Task {
             do {
                 let url = try await APIClient.shared.streamURL(track: track)
                 // 等待期间已被更新的 play/next 取代：丢弃本次结果，不动 player
                 guard !Task.isCancelled else { return }
+                // 换 item：撤掉旧 item 的状态观察，改为观察新 item（装载失败会走 handleItemStatus）
+                itemStatusObservation = nil
                 let item = AVPlayerItem(url: url)
+                itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
+                    Task { @MainActor in self?.handleItemStatus(observed) }
+                }
                 player.removeAllItems()
                 player.replaceCurrentItem(with: item)
+                loadedItem = item
+                wantsToPlay = true
                 player.play()
-                isPlaying = true
                 isLoadingStream = false
+                syncPlayState()
                 updateNowPlayingInfo()
             } catch {
                 guard !Task.isCancelled else { return }
                 // 取流失败：清掉旧 item，避免"点播放 → 上一首复活"；togglePlayPause 会走重试路径
+                itemStatusObservation = nil
+                loadedItem = nil
+                wantsToPlay = false
                 player.removeAllItems()
                 isLoadingStream = false
                 errorText = error.localizedDescription
+                syncPlayState()
                 updateNowPlayingInfo()
             }
             loadTask = nil
@@ -145,7 +237,8 @@ final class PlayerManager: ObservableObject {
             queue: .main
         ) { [weak self] time in
             Task { @MainActor in
-                guard let self, let item = self.player.currentItem else { return }
+                // 只认已装载的 item：换曲期间 player 里可能还是旧 item，别把它的进度写到新曲目上
+                guard let self, let item = self.player.currentItem, item === self.loadedItem else { return }
                 self.currentTime = time.seconds
                 if item.duration.isNumeric, item.duration.seconds > 0 {
                     self.duration = item.duration.seconds
