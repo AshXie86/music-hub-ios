@@ -18,7 +18,7 @@ struct HomeView: View {
                             if loading && dailyTracks.isEmpty {
                                 ProgressRow()
                             } else {
-                                ForEach(dailyTracks.prefix(10)) { track in
+                                ForEach(dailyTracks) { track in
                                     TrackRow(track: track)
                                         .onTapGesture {
                                             PlayerManager.shared.play(track, in: dailyTracks)
@@ -28,7 +28,11 @@ struct HomeView: View {
                         }
                         section("推荐歌单") {
                             ForEach(playlists) { pl in
-                                PlaylistRow(playlist: pl)
+                                NavigationLink {
+                                    PlaylistDetailView(playlist: pl)
+                                } label: {
+                                    PlaylistRow(playlist: pl)
+                                }
                             }
                         }
                     }
@@ -73,6 +77,7 @@ struct LibraryView: View {
     @State private var playlists: [PlaylistSummary] = []
     @State private var account: AccountInfo?
     @State private var errorText: String?
+    @ObservedObject private var favorites = FavoritesService.shared
 
     var body: some View {
         NavigationStack {
@@ -88,12 +93,28 @@ struct LibraryView: View {
                         }
                     }
                 }
+                Section("本地收藏") {
+                    NavigationLink {
+                        FavoritesView()
+                    } label: {
+                        HStack {
+                            Image(systemName: "star.fill").foregroundStyle(.yellow)
+                            Text("收藏夹")
+                            Spacer()
+                            Text("\(favorites.keys.count) 首").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 Section("云歌单") {
                     if playlists.isEmpty {
                         Text(errorText ?? "加载中…").foregroundStyle(.secondary).font(.callout)
                     } else {
                         ForEach(playlists) { pl in
-                            PlaylistRow(playlist: pl)
+                            NavigationLink {
+                                PlaylistDetailView(playlist: pl)
+                            } label: {
+                                PlaylistRow(playlist: pl)
+                            }
                         }
                     }
                 }
@@ -239,6 +260,8 @@ struct ConfigHint: View {
 
 struct TrackRow: View {
     let track: Track
+    @ObservedObject private var favorites = FavoritesService.shared
+
     var body: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
@@ -261,6 +284,15 @@ struct TrackRow: View {
             }
             Spacer()
             Text(track.durationText).font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
+            Button {
+                favorites.toggle(track)
+            } label: {
+                Image(systemName: favorites.isFavorite(track) ? "star.fill" : "star")
+                    .font(.body)
+                    .foregroundStyle(favorites.isFavorite(track) ? Color.yellow : Color.secondary)
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, 4)
         }
         .opacity(track.isPlayable ? 1 : 0.55)
     }

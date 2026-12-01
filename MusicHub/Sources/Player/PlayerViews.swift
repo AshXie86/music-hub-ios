@@ -94,6 +94,7 @@ struct MiniPlayerBar: View {
 // MARK: - 全屏播放页
 struct FullPlayerView: View {
     @ObservedObject var player = PlayerManager.shared
+    @ObservedObject private var favorites = FavoritesService.shared
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -110,9 +111,18 @@ struct FullPlayerView: View {
                     .padding(.horizontal, 32)
 
                 VStack(spacing: 6) {
-                    Text(track.title)
-                        .font(.title2.weight(.semibold))
-                        .lineLimit(1)
+                    HStack(spacing: 8) {
+                        Text(track.title)
+                            .font(.title2.weight(.semibold))
+                            .lineLimit(1)
+                        Button {
+                            FavoritesService.shared.toggle(track)
+                        } label: {
+                            Image(systemName: FavoritesService.shared.isFavorite(track) ? "star.fill" : "star")
+                                .font(.title3)
+                                .foregroundStyle(FavoritesService.shared.isFavorite(track) ? Color.yellow : Color.secondary)
+                        }
+                    }
                     Text("\(track.artistsText) — \(track.album)")
                         .font(.callout)
                         .foregroundStyle(.secondary)
