@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MARK: - Mini Player：Tab 栏上方玻璃浮层
+// MARK: - Mini Player：tabViewBottomAccessory 内容（系统提供 Liquid Glass 底）
 struct MiniPlayerBar: View {
     @ObservedObject var player = PlayerManager.shared
 
@@ -17,8 +17,8 @@ struct MiniPlayerBar: View {
 
                 HStack(spacing: 12) {
                     coverView(track)
-                        .frame(width: 40, height: 40)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .frame(width: 36, height: 36)
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(track.title).font(.footnote.weight(.medium)).lineLimit(1)
@@ -48,15 +48,25 @@ struct MiniPlayerBar: View {
                     .disabled(player.queue.count < 2)
                     .opacity(player.queue.count < 2 ? 0.4 : 1)
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 14)
                 .padding(.vertical, 8)
             }
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
-            .padding(.horizontal, 10)
             .contentShape(Rectangle())
             .onTapGesture {
                 player.showFullPlayer = true
             }
+        } else {
+            // 空闲态：占位 accessory，保持 tab bar 高度稳定
+            HStack(spacing: 8) {
+                Image(systemName: "music.note")
+                    .font(.footnote)
+                Text("未在播放")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
         }
     }
 

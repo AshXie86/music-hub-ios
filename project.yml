@@ -2,7 +2,7 @@ name: MusicHub
 options:
   bundleIdPrefix: com.ash.musichub
   deploymentTarget:
-    iOS: "18.0"
+    iOS: "26.0"
   createIntermediateGroups: true
 settings:
   base:
@@ -22,3 +22,6 @@ targets:
         UIBackgroundModes:
           - audio
         CFBundleDisplayName: MusicHub
+        # 局域网 HTTP 服务端 + 音频 CDN 均为 http，ATS 必须放行
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
