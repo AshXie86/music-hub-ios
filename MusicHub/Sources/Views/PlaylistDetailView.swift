@@ -86,10 +86,10 @@ struct FavoritesView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(entries.map(\.toTrack)) { track in
+                ForEach(entries.map { $0.toTrack() }) { track in
                     TrackRow(track: track)
                         .onTapGesture {
-                            let list = entries.map(\.toTrack)
+                            let list = entries.map { $0.toTrack() }
                             PlayerManager.shared.play(track, in: list)
                         }
                 }

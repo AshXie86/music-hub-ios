@@ -74,9 +74,7 @@ final class FavoritesService: ObservableObject {
         let ctx = newContext()
         let entries = (try? ctx.fetch(FetchDescriptor<FavoriteEntry>())) ?? []
         keys = Set(entries.map(\.trackKey))
-    }
-
-    func isFavorite(_ track: Track) -> Bool {
+    }    func isFavorite(_ track: Track) -> Bool {
         keys.contains(track.id)
     }
 
