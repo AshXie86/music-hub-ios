@@ -63,3 +63,9 @@ struct TrackPage: Decodable {
     let page: Int
     let tracks: [Track]
 }
+
+// MARK: - 歌词（服务端已归一化，两字段必有）
+struct Lyrics: Decodable {
+    let synced: String
+    let translation: String
+}

@@ -119,6 +119,11 @@ final class APIClient: StreamResolving {
         return list
     }
 
+    /// 歌词：原文 LRC（带时间轴）+ 译文（可能为空）
+    func lyrics(trackId: String) async throws -> Lyrics {
+        try await request("/api/netease/track/\(trackId)/lyrics")
+    }
+
     /// 取流：返回 302 后的真实音频 URL 交给 AVPlayer。按来源平台分发——这是客户端唯一必须知道平台的地方
     func streamURL(track: Track, level: String = "exhigh") async throws -> URL {
         let path: String

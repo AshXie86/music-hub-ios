@@ -96,6 +96,7 @@ struct FullPlayerView: View {
     @ObservedObject var player = PlayerManager.shared
     @ObservedObject private var favorites = FavoritesService.shared
     @Environment(\.dismiss) private var dismiss
+    @State private var showLyrics = false
 
     var body: some View {
         VStack(spacing: 28) {
@@ -112,11 +113,20 @@ struct FullPlayerView: View {
                 .buttonStyle(.plain)
                 .padding(.top, 8)
 
-                // 封面
-                cover(track)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .aspectRatio(1, contentMode: .fit)
-                    .padding(.horizontal, 32)
+                // 封面（点击与歌词页互相切换）
+                Group {
+                    if showLyrics {
+                        LyricsView(track: track)
+                    } else {
+                        cover(track)
+                            .aspectRatio(1, contentMode: .fit)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, 32)
+                .onTapGesture {
+                    withAnimation(.easeInOut(duration: 0.25)) { showLyrics.toggle() }
+                }
 
                 VStack(spacing: 6) {
                     HStack(spacing: 8) {
@@ -225,5 +235,136 @@ struct FullPlayerView: View {
     private func timeText(_ t: Double) -> String {
         let s = max(0, Int(t))
         return String(format: "%d:%02d", s / 60, s % 60)
+    }
+}
+
+// MARK: - 歌词解析（LRC → 时间轴数组）
+enum LyricsParser {
+    /// 解析 "[mm:ss.xx] 文本" 格式，支持一行多个时间戳；ti:/by:/offset: 等非时间标签自动跳过
+    static func parse(_ lrc: String) -> [(time: Double, text: String)] {
+        var entries: [(time: Double, text: String)] = []
+        for raw in lrc.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+            var rest = String(raw).trimmingCharacters(in: .whitespaces)
+            var times: [Double] = []
+            while rest.hasPrefix("["), let close = rest.firstIndex(of: "]") {
+                let tag = String(rest[rest.index(after: rest.startIndex)..<close])
+                rest = String(rest[rest.index(after: close)...])
+                if let t = parseTime(tag) { times.append(t) }
+            }
+            let text = rest.trimmingCharacters(in: .whitespaces)
+            guard !times.isEmpty, !text.isEmpty else { continue }
+            for t in times { entries.append((t, text)) }
+        }
+        return entries.sorted { $0.time < $1.time }
+    }
+
+    /// 原文/译文按时间对齐的 key（厘秒取整，容忍浮点误差）
+    static func timeKey(_ seconds: Double) -> Int {
+        Int((seconds * 100).rounded())
+    }
+
+    private static func parseTime(_ tag: String) -> Double? {
+        let parts = tag.split(separator: ":")
+        guard parts.count == 2, let m = Double(parts[0]), let s = Double(parts[1]) else { return nil }
+        return m * 60 + s
+    }
+}
+
+// MARK: - 歌词视图（全屏播放页点封面进入）
+struct LyricsView: View {
+    @ObservedObject var player = PlayerManager.shared
+    let track: Track
+
+    @State private var lines: [(time: Double, text: String)] = []
+    @State private var lineIDs: [Int] = []
+    @State private var translations: [Int: String] = [:]
+    @State private var loadError: String?
+    @State private var isLoading = true
+
+    var body: some View {
+        Group {
+            if isLoading {
+                ProgressRow()
+            } else if let error = loadError {
+                VStack(spacing: 8) {
+                    Image(systemName: "music.quarantine").font(.largeTitle).foregroundStyle(.secondary)
+                    Text(error).font(.callout).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+            } else if lineIDs.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "music.note.list").font(.largeTitle).foregroundStyle(.secondary)
+                    Text("暂无歌词").font(.callout).foregroundStyle(.secondary)
+                }
+            } else {
+                lyricList
+            }
+        }
+        .task(id: track.id) { await load() }
+    }
+
+    private var lyricList: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 20) {
+                    ForEach(Array(zip(lineIDs, lines)), id: \.0) { lineID, line in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(line.text)
+                                .font(lineID == currentLine ? .title3.weight(.semibold) : .body)
+                                .foregroundStyle(lineID == currentLine ? Color.primary : Color.secondary)
+                            if let tr = translations[LyricsParser.timeKey(line.time)], !tr.isEmpty {
+                                Text(tr).font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .onTapGesture { player.seek(to: line.time) }
+                        .id(lineID)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 40)
+            }
+            .onChange(of: currentLine) { _, newValue in
+                guard let newValue else { return }
+                withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(newValue, anchor: .center) }
+            }
+        }
+    }
+
+    /// 当前行 = 最后一行 time <= currentTime；歌词 ~100 行量级，线性扫足够
+    private var currentLine: Int? {
+        guard !lineIDs.isEmpty else { return nil }
+        let t = player.currentTime
+        var current: Int?
+        for (index, line) in lines.enumerated() where line.time <= t {
+            current = index
+        }
+        return current
+    }
+
+    private func load() async {
+        isLoading = true
+        loadError = nil
+        do {
+            let lrc = try await APIClient.shared.lyrics(trackId: track.trackId)
+            let parsed = LyricsParser.parse(lrc.synced)
+            // 上游对无歌词/纯音乐曲目返回 "[00:00.00]暂无歌词" 之类占位行，当作无歌词处理
+            if parsed.count == 1, parsed[0].text.contains("暂无") || parsed[0].text.contains("纯音乐") {
+                lines = []
+                lineIDs = []
+            } else {
+                lines = parsed
+                lineIDs = Array(0..<parsed.count)
+            }
+            var tr: [Int: String] = [:]
+            for line in LyricsParser.parse(lrc.translation) {
+                tr[LyricsParser.timeKey(line.time)] = line.text
+            }
+            translations = tr
+        } catch {
+            loadError = error.localizedDescription
+        }
+        isLoading = false
     }
 }
