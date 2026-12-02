@@ -113,20 +113,24 @@ struct FullPlayerView: View {
                 .buttonStyle(.plain)
                 .padding(.top, 8)
 
-                // 封面（点击与歌词页互相切换）
-                Group {
+                // 封面与歌词页：Apple Music 式过渡——封面放大淡出，歌词轻微上浮淡入
+                ZStack {
                     if showLyrics {
-                        LyricsView(track: track)
+                        LyricsView(track: track, onToggle: toggleLyrics)
+                            .transition(.asymmetric(
+                                insertion: .opacity.combined(with: .offset(y: 28)),
+                                removal: .opacity))
                     } else {
                         cover(track)
                             .aspectRatio(1, contentMode: .fit)
+                            .transition(.asymmetric(
+                                insertion: .opacity.combined(with: .scale(scale: 0.95)),
+                                removal: .opacity.combined(with: .scale(scale: 1.2))))
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.horizontal, 32)
-                .onTapGesture {
-                    withAnimation(.easeInOut(duration: 0.25)) { showLyrics.toggle() }
-                }
+                .onTapGesture { toggleLyrics() }
 
                 VStack(spacing: 6) {
                     HStack(spacing: 8) {
@@ -215,6 +219,11 @@ struct FullPlayerView: View {
         player.isLoadingStream ? "circle.dotted" : (player.isPlaying ? "pause.fill" : "play.fill")
     }
 
+    /// 封面 ↔ 歌词页的切换动画：弹性曲线，比线性 ease 更接近 Apple Music 的手感
+    private func toggleLyrics() {
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) { showLyrics.toggle() }
+    }
+
     @ViewBuilder
     private func cover(_ track: Track) -> some View {
         if let cover = track.coverUrl, let url = URL(string: cover) {
@@ -274,12 +283,14 @@ enum LyricsParser {
 struct LyricsView: View {
     @ObservedObject var player = PlayerManager.shared
     let track: Track
+    let onToggle: () -> Void   // 点歌词空白处返回封面（ScrollView 会拦截外层手势，必须由内部处理）
 
     @State private var lines: [(time: Double, text: String)] = []
     @State private var lineIDs: [Int] = []
     @State private var translations: [Int: String] = [:]
     @State private var loadError: String?
     @State private var isLoading = true
+    @State private var didInitialScroll = false
 
     var body: some View {
         Group {
@@ -306,28 +317,44 @@ struct LyricsView: View {
     private var lyricList: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 20) {
-                    ForEach(Array(zip(lineIDs, lines)), id: \.0) { lineID, line in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(line.text)
-                                .font(lineID == currentLine ? .title3.weight(.semibold) : .body)
-                                .foregroundStyle(lineID == currentLine ? Color.primary : Color.secondary)
-                            if let tr = translations[LyricsParser.timeKey(line.time)], !tr.isEmpty {
-                                Text(tr).font(.footnote).foregroundStyle(.secondary)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                ZStack(alignment: .topLeading) {
+                    // 点空白处返回封面；歌词行自己的手势优先级更高，仍用于跳转进度
+                    Color.clear
                         .contentShape(Rectangle())
-                        .onTapGesture { player.seek(to: line.time) }
-                        .id(lineID)
+                        .onTapGesture { onToggle() }
+
+                    LazyVStack(alignment: .leading, spacing: 20) {
+                        ForEach(Array(zip(lineIDs, lines)), id: \.0) { lineID, line in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(line.text)
+                                    .font(lineID == currentLine ? .title3.weight(.semibold) : .body)
+                                    .foregroundStyle(lineID == currentLine ? Color.primary : Color.secondary)
+                                if let tr = translations[LyricsParser.timeKey(line.time)], !tr.isEmpty {
+                                    Text(tr).font(.footnote).foregroundStyle(.secondary)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                            .onTapGesture { player.seek(to: line.time) }
+                            .id(lineID)
+                        }
                     }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 40)
+                    // 当前行切换时，行高变化与颜色渐变平滑过渡，而非瞬间跳变
+                    .animation(.spring(response: 0.35, dampingFraction: 0.8), value: currentLine)
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 40)
             }
-            .onChange(of: currentLine) { _, newValue in
+            .onChange(of: currentLine, initial: true) { _, newValue in
                 guard let newValue else { return }
-                withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(newValue, anchor: .center) }
+                if !didInitialScroll {
+                    // 进入歌词页时先无声定位到当前行，不播动画
+                    didInitialScroll = true
+                    DispatchQueue.main.async { proxy.scrollTo(newValue, anchor: .center) }
+                } else {
+                    // 时长贴住进度回调节奏（0.5s），相邻两段滚动首尾相接，视觉上连续滑行
+                    withAnimation(.easeInOut(duration: 0.48)) { proxy.scrollTo(newValue, anchor: .center) }
+                }
             }
         }
     }
@@ -346,6 +373,7 @@ struct LyricsView: View {
     private func load() async {
         isLoading = true
         loadError = nil
+        didInitialScroll = false
         do {
             let lrc = try await APIClient.shared.lyrics(trackId: track.trackId)
             let parsed = LyricsParser.parse(lrc.synced)
