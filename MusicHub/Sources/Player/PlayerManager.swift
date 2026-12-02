@@ -29,6 +29,8 @@ final class PlayerManager: ObservableObject {
     private var endObserver: NSObjectProtocol?
     /// 当前取流任务句柄：新播放/切歌时取消上一个，防止旧响应覆盖新曲目
     private var loadTask: Task<Void, Never>?
+    /// 音质切换的进度回跳任务：只在等待取流落定的窗口内存活（见 applyQuality）
+    private var qualityReloadTask: Task<Void, Never>?
     /// 已成功装载的 item：时间回调/播完回调只认它，过滤换曲期间旧 item 的残留事件
     private var loadedItem: AVPlayerItem?
     private var timeStatusObservation: NSKeyValueObservation?
@@ -239,7 +241,7 @@ final class PlayerManager: ObservableObject {
 
         loadTask = Task {
             do {
-                let url = try await streamResolver.streamURL(track: track, level: "exhigh")
+                let url = try await streamResolver.streamURL(track: track, level: AudioQuality.current.rawValue)
                 // 等待期间已被更新的 play/next 取代：丢弃本次结果，不动 player
                 guard !Task.isCancelled else { return }
                 // 换 item：撤掉旧 item 的状态观察，改为观察新 item（装载失败会走 handleItemStatus）
@@ -269,6 +271,33 @@ final class PlayerManager: ObservableObject {
                 updateNowPlayingInfo()
             }
             loadTask = nil
+        }
+    }
+
+    // MARK: 音质切换
+    /// 切换音质并立即对当前曲目生效：重取流，从切换时进度继续播放。
+    /// 只组合现有能力（AudioQuality.setCurrent + loadAndPlay + seek），不新增状态机逻辑；
+    /// qualityReloadTask 只在等待取流落定的窗口内存活，切歌/停止都会让它自然退出。
+    func applyQuality(_ quality: AudioQuality) {
+        guard AudioQuality.current != quality else { return }
+        AudioQuality.setCurrent(quality)
+        // 正在取流时进度已被清零且旧 item 事件仍在过渡，此时重取会错位，忽略本次切换
+        guard let track = currentTrack, !isLoadingStream else { return }
+        let resume = currentTime
+        qualityReloadTask?.cancel()
+        loadAndPlay(track)
+        qualityReloadTask = Task { @MainActor [weak self] in
+            // 等待取流落定（成功装载或失败清场都会把 isLoadingStream 置回 false），上限 10 秒
+            var waited = 0.0
+            while let self, self.isLoadingStream, waited < 10 {
+                do { try await Task.sleep(nanoseconds: 100_000_000) }
+                catch { return } // 被取消：已有新的切换/播放接管，本次回跳作废
+                waited += 0.1
+            }
+            guard !Task.isCancelled, let self, self.currentTrack?.id == track.id else { return }
+            // 只有真正出声（装载成功）才回跳进度；取流失败时 seek 只会污染显示
+            guard self.isPlaying, resume > 0.5 else { return }
+            self.seek(to: min(resume, self.duration > 0 ? self.duration : resume))
         }
     }
 

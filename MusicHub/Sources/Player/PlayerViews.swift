@@ -97,6 +97,7 @@ struct FullPlayerView: View {
     @ObservedObject private var favorites = FavoritesService.shared
     @Environment(\.dismiss) private var dismiss
     @State private var showLyrics = false
+    @State private var quality = AudioQuality.current
 
     var body: some View {
         VStack(spacing: 28) {
@@ -204,6 +205,32 @@ struct FullPlayerView: View {
                     .disabled(player.queue.count < 2)
                     .opacity(player.queue.count < 2 ? 0.4 : 1)
                 }
+
+                // 音质：切换后立即重取当前曲目，从当前进度继续播放
+                Menu {
+                    ForEach(AudioQuality.allCases) { q in
+                        Button {
+                            quality = q
+                            player.applyQuality(q)
+                        } label: {
+                            HStack {
+                                Text("\(q.displayName) · \(q.detail)")
+                                if q == quality { Image(systemName: "checkmark") }
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "waveform")
+                        Text(quality.displayName)
+                    }
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.ultraThinMaterial, in: Capsule())
+                }
+                // 取流进行中忽略切换：loadAndPlay 的进度清零会让回跳错位
+                .disabled(player.isLoadingStream)
 
                 if let error = player.errorText {
                     Text(error).font(.caption).foregroundStyle(.red)

@@ -7,6 +7,7 @@ struct SettingsView: View {
     @State private var testing = false
     @State private var resultText: String?
     @State private var resultOK = false
+    @State private var quality = AudioQuality.current
 
     var body: some View {
         Form {
@@ -19,6 +20,18 @@ struct SettingsView: View {
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
             }
+            Section {
+                Picker("播放音质", selection: $quality) {
+                    ForEach(AudioQuality.allCases) { q in
+                        Text("\(q.displayName) · \(q.detail)").tag(q)
+                    }
+                }
+            } header: {
+                Text("音质")
+            } footer: {
+                Text("切换后立即对正在播放的曲目生效（从当前进度继续）。无损与 Hi-Res 需要账号权益，权益不足时上游可能返回试听片段。")
+            }
+
             Section {
                 Button {
                     Task { await test() }
@@ -41,6 +54,9 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("设置")
+        .onChange(of: quality) { _, newValue in
+            PlayerManager.shared.applyQuality(newValue)
+        }
     }
 
     private func test() async {
