@@ -285,18 +285,33 @@ enum LyricsParser {
     }
 }
 
-// MARK: - 歌词视图（全屏播放页点封面进入）
+// MARK: - 歌词视图（全屏播放页点封面进入）· Apple Music 式手动定位渲染
+/// 架构说明：逐行错峰波浪在滚动容器里物理上不可能（容器内所有行刚性连接），
+/// 因此放弃 ScrollView/scrollTo，改为固定容器 + 单一锚点状态 + 每行独立弹簧动画。
+/// 代价是失去懒加载，用"只渲染视口 ±1.5 行"的裁剪弥补（手动定位后裁剪条件是现成的）。
 struct LyricsView: View {
     @ObservedObject var player = PlayerManager.shared
     let track: Track
-    let onToggle: () -> Void   // 点歌词空白处返回封面（ScrollView 会拦截外层手势，必须由内部处理）
+    let onToggle: () -> Void   // 点歌词空白处返回封面（须由内部处理，外层手势会被拦截）
 
+    // 数据
     @State private var lines: [(time: Double, text: String)] = []
-    @State private var lineIDs: [Int] = []
     @State private var translations: [Int: String] = [:]
     @State private var loadError: String?
     @State private var isLoading = true
-    @State private var didInitialScroll = false
+
+    // 手动定位渲染状态
+    @State private var anchorLine: Int?          // 视觉锚点行（追踪暂停时可能落后于 currentLine）
+    @State private var containerHeight: CGFloat = 0
+    @State private var dragOffset: CGFloat = 0   // 手动拖拽的内容位移
+    @State private var isDragging = false
+    @State private var resumePending = false     // 松手后等待 2.5s 自动恢复期间
+    @State private var resumeTask: Task<Void, Never>?
+    @State private var didInitialPlace = false
+    @State private var lastDragTranslation: CGFloat = 0
+
+    private let rowH: CGFloat = 72          // 每行固定布局高度（原文两行 + 译文一行的余量）
+    private let anchorRatio: CGFloat = 0.28 // 规范 3：锚点 = 容器顶部往下 28%
 
     var body: some View {
         Group {
@@ -308,53 +323,36 @@ struct LyricsView: View {
                     Text(error).font(.callout).foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                 }
-            } else if lineIDs.isEmpty {
+            } else if lines.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "music.note.list").font(.largeTitle).foregroundStyle(.secondary)
                     Text("暂无歌词").font(.callout).foregroundStyle(.secondary)
                 }
             } else {
-                lyricList
+                lyricCanvas
             }
         }
         .task(id: track.id) { await load() }
+        .onDisappear { resumeTask?.cancel() }
     }
 
-    private var lyricList: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                ZStack(alignment: .topLeading) {
-                    // 点空白处返回封面；歌词行自己的手势优先级更高，仍用于跳转进度
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onTapGesture { onToggle() }
+    // MARK: 画布：固定高度容器 + 逐行手动定位
 
-                    LazyVStack(alignment: .leading, spacing: 20) {
-                        ForEach(Array(zip(lineIDs, lines)), id: \.0) { lineID, line in
-                            VStack(alignment: .leading, spacing: 4) {
-                                // 统一字号（Apple Music 式）：所有行同尺寸，仅用字重与亮度区分当前行，
-                                // 从根源上消除字号切换导致的行高跳变
-                                Text(line.text)
-                                    .font(.title3)
-                                    .fontWeight(lineID == currentLine ? .bold : .regular)
-                                    .foregroundStyle(lineID == currentLine ? Color.primary : Color.secondary)
-                                if let tr = translations[LyricsParser.timeKey(line.time)], !tr.isEmpty {
-                                    Text(tr).font(.footnote).foregroundStyle(.secondary)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                            .onTapGesture { player.seek(to: line.time) }
-                            .id(lineID)
-                        }
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 40)
-                    // 当前行切换时，行高变化与颜色渐变平滑过渡，而非瞬间跳变
-                    .animation(.spring(response: 0.35, dampingFraction: 0.8), value: currentLine)
+    private var lyricCanvas: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .topLeading) {
+                // 可见行基本铺满窗口，极少触达；保底：点到这里返回封面
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { onToggle() }
+
+                ForEach(visibleLineIDs, id: \.self) { i in
+                    lyricRow(i)
                 }
             }
-            // 顶部/底部渐进淡出（Apple Music 同款），消除歌词贴近边缘时的硬截断感
+            .contentShape(Rectangle())
+            .gesture(dragGesture)
+            // 顶部/底部渐进淡出，与景深模糊共存，作为边缘兜底
             .mask(
                 LinearGradient(
                     stops: [
@@ -366,42 +364,146 @@ struct LyricsView: View {
                     startPoint: .top, endPoint: .bottom
                 )
             )
+            .onChange(of: geo.size.height, initial: true) { _, h in
+                containerHeight = h
+            }
             .onChange(of: currentLine, initial: true) { _, newValue in
                 guard let newValue else { return }
-                if !didInitialScroll {
-                    // 进入歌词页时先无声定位到当前行，不播动画
-                    didInitialScroll = true
-                    DispatchQueue.main.async { proxy.scrollTo(newValue, anchor: .center) }
-                } else {
-                    scheduleScroll(newValue, proxy: proxy)
+                if !didInitialPlace {
+                    // 首次定位：无动画瞬移到位（动画修饰符在 didInitialPlace=false 时为 nil）
+                    anchorLine = newValue
+                    // 同一事务里 flag 已可见，延后一拍才打开动画，避免首屏弹跳
+                    DispatchQueue.main.async { didInitialPlace = true }
+                } else if !isDragging && !resumePending {
+                    // 规范 5：手动浏览期间暂停自动追踪
+                    anchorLine = newValue
                 }
             }
         }
     }
 
-    /// 方案 B 连续滚动：每行滑到锚定位的动画时长 = 该行的净时长（到下一行为止）
-    /// 减去检测延迟（进度每 0.5s 更新，行可能已开始了 lag 秒），线性动画首尾相接 → 匀速传送带。
-    /// seek 后 lag 变大、时长自动收缩，0.2s 内快速归位；暂停时不产生新调度，无需特判
-    private func scheduleScroll(_ lineID: Int, proxy: ScrollViewProxy) {
-        guard lines.indices.contains(lineID) else { return }
-        let start = lines[lineID].time
-        let span: Double
-        if lineID + 1 < lines.count {
-            // 行净时长；超长间隔（间奏）封顶 8s：滑到位后停住等下一行
-            span = min(max(0.3, lines[lineID + 1].time - start), 8)
-        } else {
-            span = 4  // 最后一行按 4s 滑到位
+    private func lyricRow(_ i: Int) -> some View {
+        let isCurrent = (i == currentLine)
+        let dist = abs(i - (currentLine ?? i))
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(lines[i].text)
+                .font(.title3)
+                .fontWeight(isCurrent ? .bold : .regular)
+                .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
+                .lineLimit(2)
+            if let tr = translations[LyricsParser.timeKey(lines[i].time)], !tr.isEmpty {
+                Text(tr)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
         }
-        let lag = min(max(player.currentTime - start, 0), span)
-        let duration = max(0.2, span - lag)
-        withAnimation(.linear(duration: duration)) {
-            proxy.scrollTo(lineID, anchor: .center)
+        .padding(.horizontal, 8)
+        .frame(height: rowH, alignment: .center)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // 规范 4：景深——当前行 1.0/无模糊，其余 0.45 透明度/0.95 缩放/1.0~2.5pt 模糊；
+        // 缩放锚点必须 .leading，防止左对齐文字缩放时水平晃动
+        .scaleEffect(isCurrent ? 1.0 : 0.95, anchor: .leading)
+        .blur(radius: blurRadius(isCurrent: isCurrent, distance: dist))
+        .opacity(isCurrent ? 1.0 : 0.45)
+        .contentShape(Rectangle())
+        .onTapGesture { seekToLine(i) }
+        .offset(y: offsetY(for: i))
+        // 规范 1 + 2：位移用高阻尼弹簧 + 与索引距离成正比的错峰延迟（波浪牵引感）；
+        // 首次定位与拖拽期间不动画（跟手）
+        .animation(
+            (!didInitialPlace || isDragging) ? nil :
+                .spring(response: 0.55, dampingFraction: 0.82)
+                .delay(Double(min(dist, 7)) * 0.035),
+            value: anchorLine
+        )
+        // 景深状态过渡：弹簧、无错峰
+        .animation(.spring(response: 0.4, dampingFraction: 0.85), value: currentLine)
+        .animation(.spring(response: 0.3, dampingFraction: 0.9), value: isDragging)
+    }
+
+    private func offsetY(for i: Int) -> CGFloat {
+        let anchorY = CGFloat(anchorLine ?? 0) * rowH
+        return CGFloat(i) * rowH - anchorY + containerHeight * anchorRatio + dragOffset - rowH / 2
+    }
+
+    private func blurRadius(isCurrent: Bool, distance: Int) -> CGFloat {
+        if isDragging || isCurrent { return 0 }   // 规范 5：拖拽中临时移除模糊以便阅读
+        return CGFloat(min(1.0 + Double(distance) * 0.25, 2.5))
+    }
+
+    private var visibleLineIDs: [Int] {
+        guard let anchor = anchorLine, !lines.isEmpty else { return [] }
+        let anchorY = CGFloat(anchor) * rowH
+        let base = containerHeight * anchorRatio + dragOffset
+        // 行中心落在视口上下各扩 1.5 行内的才渲染
+        let lo = Int(((-rowH * 1.5 - base) / rowH).rounded(.up)) + anchor
+        let hi = Int(((containerHeight + rowH * 1.5 - base) / rowH).rounded(.down)) + anchor
+        let clampedLo = max(0, lo)
+        let clampedHi = min(lines.count - 1, hi)
+        return clampedLo <= clampedHi ? Array(clampedLo...clampedHi) : []
+    }
+
+    // MARK: 手势（规范 5）：拖拽暂停追踪并去模糊；松手 2.5s 后弹簧回归锚点
+
+    private var dragGesture: some Gesture {
+        DragGesture(minimumDistance: 6)
+            .onChanged { g in
+                if !isDragging {
+                    isDragging = true
+                    resumeTask?.cancel()
+                    resumePending = false
+                }
+                let delta = g.translation.height - lastDragTranslation
+                lastDragTranslation = g.translation.height
+                dragOffset = clampDrag(dragOffset + delta)
+            }
+            .onEnded { g in
+                isDragging = false
+                lastDragTranslation = 0
+                // 惯性收尾：预测终点减半防过冲，交给弹簧衰减
+                let predicted = g.predictedEndTranslation.height - g.translation.height
+                withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) {
+                    dragOffset = clampDrag(dragOffset + predicted * 0.5)
+                }
+                resumePending = true
+                resumeTask = Task {
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        resumePending = false
+                        withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) {
+                            dragOffset = 0
+                            anchorLine = currentLine   // 恢复跟随并回归锚点
+                        }
+                    }
+                }
+            }
+    }
+
+    private func clampDrag(_ v: CGFloat) -> CGFloat {
+        guard let anchor = anchorLine else { return 0 }
+        let anchorY = CGFloat(anchor) * rowH
+        let contentH = CGFloat(lines.count) * rowH
+        return min(max(v, anchorY - contentH + rowH), anchorY)
+    }
+
+    private func seekToLine(_ i: Int) {
+        // seek 内部会同步写回 currentTime → currentLine 即刻更新；
+        // 手动浏览中点歌词也强制恢复跟随并居中到锚点
+        resumeTask?.cancel()
+        resumePending = false
+        isDragging = false
+        player.seek(to: lines[i].time)
+        anchorLine = i
+        withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) {
+            dragOffset = 0
         }
     }
 
     /// 当前行 = 最后一行 time <= currentTime；歌词 ~100 行量级，线性扫足够
     private var currentLine: Int? {
-        guard !lineIDs.isEmpty else { return nil }
+        guard !lines.isEmpty else { return nil }
         let t = player.currentTime
         var current: Int?
         for (index, line) in lines.enumerated() where line.time <= t {
@@ -413,17 +515,20 @@ struct LyricsView: View {
     private func load() async {
         isLoading = true
         loadError = nil
-        didInitialScroll = false
+        didInitialPlace = false
+        anchorLine = nil
+        dragOffset = 0
+        resumeTask?.cancel()
+        resumePending = false
+        isDragging = false
         do {
             let lrc = try await APIClient.shared.lyrics(trackId: track.trackId)
             let parsed = LyricsParser.parse(lrc.synced)
             // 上游对无歌词/纯音乐曲目返回 "[00:00.00]暂无歌词" 之类占位行，当作无歌词处理
             if parsed.count == 1, parsed[0].text.contains("暂无") || parsed[0].text.contains("纯音乐") {
                 lines = []
-                lineIDs = []
             } else {
                 lines = parsed
-                lineIDs = Array(0..<parsed.count)
             }
             var tr: [Int: String] = [:]
             for line in LyricsParser.parse(lrc.translation) {
