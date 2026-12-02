@@ -307,7 +307,7 @@ final class PlayerManager: ObservableObject {
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.artistsText,
             MPMediaItemPropertyAlbumTitle: track.album,
-            MPNowPlayingInfoPropertyPlaybackDuration: duration,
+            MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
         ]
