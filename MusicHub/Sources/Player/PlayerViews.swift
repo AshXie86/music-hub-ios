@@ -310,8 +310,12 @@ struct LyricsView: View {
     @State private var didInitialPlace = false
     @State private var lastDragTranslation: CGFloat = 0
 
-    private let rowH: CGFloat = 72          // 每行固定布局高度（原文两行 + 译文一行的余量）
     private let anchorRatio: CGFloat = 0.28 // 规范 3：锚点 = 容器顶部往下 28%
+
+    // 双字号策略：有翻译时 20pt（title3），无翻译时 1.5 倍 30pt，行高同步加大避免整页空旷
+    private var hasAnyTranslation: Bool { translations.values.contains { !$0.isEmpty } }
+    private var lyricFontSize: CGFloat { hasAnyTranslation ? 20 : 30 }
+    private var rowH: CGFloat { hasAnyTranslation ? 72 : 96 }
 
     var body: some View {
         Group {
@@ -387,7 +391,7 @@ struct LyricsView: View {
         let dist = abs(i - (currentLine ?? i))
         return VStack(alignment: .leading, spacing: 4) {
             Text(lines[i].text)
-                .font(.title3)
+                .font(.system(size: lyricFontSize))
                 .fontWeight(isCurrent ? .bold : .regular)
                 .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
                 .lineLimit(2)
@@ -420,6 +424,7 @@ struct LyricsView: View {
         // 景深状态过渡：弹簧、无错峰
         .animation(.spring(response: 0.4, dampingFraction: 0.85), value: currentLine)
         .animation(.spring(response: 0.3, dampingFraction: 0.9), value: isDragging)
+        .animation(.spring(response: 0.3, dampingFraction: 0.9), value: resumePending)
     }
 
     private func offsetY(for i: Int) -> CGFloat {
@@ -428,7 +433,9 @@ struct LyricsView: View {
     }
 
     private func blurRadius(isCurrent: Bool, distance: Int) -> CGFloat {
-        if isDragging || isCurrent { return 0 }   // 规范 5：拖拽中临时移除模糊以便阅读
+        // 拖拽中与松手后的 2.5s 阅读窗口内都保持无模糊：
+        // 松手即恢复模糊会让用户看不清想点哪一行（真机反馈修复）
+        if isDragging || resumePending || isCurrent { return 0 }
         return CGFloat(min(1.0 + Double(distance) * 0.25, 2.5))
     }
 
