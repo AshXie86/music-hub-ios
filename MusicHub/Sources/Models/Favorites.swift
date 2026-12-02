@@ -57,28 +57,43 @@ final class FavoritesService: ObservableObject {
 
     /// 已收藏的 trackKey 集合（track.id），供行内星标判断
     @Published private(set) var keys: Set<String> = []
+    /// 持久化不可用（容器打不开 / 模型迁移失败）时为 false：收藏退化为仅本次运行有效，而不是启动即崩。
+    /// 侧载升级改了 @Model 字段时最容易撞上这条
+    @Published private(set) var persistenceAvailable = true
 
-    private let container: ModelContainer
+    private let container: ModelContainer?
+    /// 持久化不可用时的内存态收藏（重启即失）
+    private var memoryEntries: [FavoriteEntry] = []
 
     private init() {
         do {
             container = try ModelContainer(for: FavoriteEntry.self)
         } catch {
-            fatalError("FavoriteEntry container failed: \(error)")
+            container = nil
+            persistenceAvailable = false
+            print("[Favorites] SwiftData container unavailable, favorites are in-memory only:", error.localizedDescription)
         }
         refreshKeys()
     }
 
-    private func newContext() -> ModelContext {
+    private func newContext() -> ModelContext? {
+        guard let container else { return nil }
         let ctx = ModelContext(container)
         ctx.autosaveEnabled = false
         return ctx
     }
 
+    /// 写盘统一入口：失败要留痕，否则 keys 与磁盘会悄悄分叉
+    private func save(_ ctx: ModelContext) {
+        do {
+            try ctx.save()
+        } catch {
+            print("[Favorites] save failed:", error.localizedDescription)
+        }
+    }
+
     func refreshKeys() {
-        let ctx = newContext()
-        let entries = (try? ctx.fetch(FetchDescriptor<FavoriteEntry>())) ?? []
-        keys = Set(entries.map(\.trackKey))
+        keys = Set(allEntries().map(\.trackKey))
     }
 
     func isFavorite(_ track: Track) -> Bool {
@@ -86,29 +101,47 @@ final class FavoritesService: ObservableObject {
     }
 
     func toggle(_ track: Track) {
-        let ctx = newContext()
         let key = track.id
         if keys.contains(key) {
-            let desc = FetchDescriptor<FavoriteEntry>(
-                predicate: #Predicate { $0.trackKey == key }
-            )
-            if let entry = try? ctx.fetch(desc).first {
-                try? ctx.delete(entry)
+            if let ctx = newContext() {
+                let desc = FetchDescriptor<FavoriteEntry>(
+                    predicate: #Predicate { $0.trackKey == key }
+                )
+                do {
+                    if let entry = try ctx.fetch(desc).first {
+                        ctx.delete(entry)
+                        save(ctx)
+                    }
+                } catch {
+                    print("[Favorites] delete lookup failed:", error.localizedDescription)
+                }
             }
-            try? ctx.save()
+            memoryEntries.removeAll { $0.trackKey == key }
             keys.remove(key)
         } else {
-            ctx.insert(FavoriteEntry(from: track))
-            try? ctx.save()
+            let entry = FavoriteEntry(from: track)
+            if let ctx = newContext() {
+                ctx.insert(entry)
+                save(ctx)
+            } else {
+                memoryEntries.append(entry)
+            }
             keys.insert(key)
         }
     }
 
     func allEntries() -> [FavoriteEntry] {
-        let ctx = newContext()
+        guard let ctx = newContext() else {
+            return memoryEntries.sorted { $0.addedAt > $1.addedAt }
+        }
         let desc = FetchDescriptor<FavoriteEntry>(
             sortBy: [SortDescriptor(\.addedAt, order: .reverse)]
         )
-        return (try? ctx.fetch(desc)) ?? []
+        do {
+            return try ctx.fetch(desc)
+        } catch {
+            print("[Favorites] fetch failed:", error.localizedDescription)
+            return []
+        }
     }
 }

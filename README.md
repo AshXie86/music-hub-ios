@@ -6,10 +6,10 @@ iOS 原生聚合音乐播放器（个人自用）——把网易云、QQ 音乐�
 
 ## 功能（v0.1.0）
 
-- **扫码登录**：app 内二维码登录网易云（cookie 持久化）
+- **账号登录态**：网易云 cookie 持久化在服务端 `data/`（服务端已提供二维码登录接口 `/api/netease/login/qr/*`；app 内扫码 UI 尚未实现，当前登录态由服务端接口获取）
 - **每日推荐 / 推荐歌单**：登录态个性化内容（黑胶账号权益内）
 - **聚合搜索**：统一曲目模型，VIP 角标、灰色曲目置灰
-- **播放内核**：AVPlayer 流式播放、锁屏 Now Playing、耳机线控、播放队列
+- **播放内核**：AVPlayer 流式播放、锁屏 Now Playing、耳机线控、播放队列与上一首回退、来电/拔耳机中断处理
 - **歌单浏览**：云歌单分页加载、播放全部
 - **本地收藏夹**：SwiftData 持久化，跨平台数据结构
 - **iOS 26 原生设计**：`tabViewBottomAccessory` 迷你播放条与 Liquid Glass 底栏融为一体
@@ -39,7 +39,7 @@ Windows 服务端（Node.js · Express · 端口 8600）
 → Sideloadly / Palone 侧载 → 真机验证 → 反馈迭代
 ```
 
-CI 配置见 `.github/workflows/build.yml`，每个 tag 自动产出可侧载的 ipa。
+CI 配置见 `.github/workflows/build.yml`：push 到 `main` 或推送 `v*` tag 都会产出可侧载的 ipa（artifact 保留 14 天）。
 
 ## 技术栈
 
@@ -51,11 +51,12 @@ CI 配置见 `.github/workflows/build.yml`，每个 tag 自动产出可侧载的
 
 1. **服务端**（Windows/Mac/Linux 皆可）：
    ```bash
-   cd server && npm install
+   cd music-server/app && npm install
    npm start          # 监听 8600，启动日志含 token 与局域网地址
    ```
+   Windows 上也可直接双击工作区的 `启动音乐服务端.bat`。
 2. **App**：下载 Releases 中的 ipa，用 [Sideloadly](https://sideloadly.io) 或 AltStore 侧载（免费 Apple ID，7 天有效期）
-3. 手机与电脑同一局域网，App 内「我的 → 设置」填服务端地址与 token
+3. 手机与电脑同一局域网（或经 Tailscale 互联），App 内「我的 → 设置」填服务端地址与 token，点「测试连接」确认 token 有效
 
 ## 说明
 
