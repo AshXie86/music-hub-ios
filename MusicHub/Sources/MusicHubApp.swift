@@ -2,8 +2,6 @@ import SwiftUI
 
 @main
 struct MusicHubApp: App {
-    @ObservedObject var player = PlayerManager.shared
-
     var body: some Scene {
         WindowGroup {
             TabView {
@@ -18,10 +16,21 @@ struct MusicHubApp: App {
             .tabViewBottomAccessory {
                 MiniPlayerBar()
             }
-            .environmentObject(player)
+            .background(PlayerSheetHost())
+        }
+    }
+}
+
+/// 全屏播放页的宿主：只有它观察 PlayerManager 的 showFullPlayer。
+/// 若在 App 根节点 @ObservedObject 整个 player，每 0.5s 一次的进度回调都会重绘整棵 TabView。
+private struct PlayerSheetHost: View {
+    @ObservedObject private var player = PlayerManager.shared
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
             .sheet(isPresented: $player.showFullPlayer) {
                 FullPlayerView()
             }
-        }
     }
 }

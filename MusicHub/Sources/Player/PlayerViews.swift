@@ -100,9 +100,17 @@ struct FullPlayerView: View {
     var body: some View {
         VStack(spacing: 28) {
             if let track = player.currentTrack {
-                Capsule().fill(Color.secondary.opacity(0.4))
-                    .frame(width: 40, height: 5)
-                    .padding(.top, 8)
+                // 顶部的小横条就是关闭键：之前全屏页只能靠下滑退出
+                Button {
+                    dismiss()
+                } label: {
+                    Capsule().fill(Color.secondary.opacity(0.4))
+                        .frame(width: 40, height: 5)
+                        .padding(.vertical, 10)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 8)
 
                 // 封面
                 cover(track)
@@ -116,11 +124,11 @@ struct FullPlayerView: View {
                             .font(.title2.weight(.semibold))
                             .lineLimit(1)
                         Button {
-                            FavoritesService.shared.toggle(track)
+                            favorites.toggle(track)
                         } label: {
-                            Image(systemName: FavoritesService.shared.isFavorite(track) ? "star.fill" : "star")
+                            Image(systemName: favorites.isFavorite(track) ? "star.fill" : "star")
                                 .font(.title3)
-                                .foregroundStyle(FavoritesService.shared.isFavorite(track) ? Color.yellow : Color.secondary)
+                                .foregroundStyle(favorites.isFavorite(track) ? Color.yellow : Color.secondary)
                         }
                     }
                     Text("\(track.artistsText) — \(track.album)")

@@ -1,13 +1,16 @@
 import AVFoundation
 import MediaPlayer
 
-// MARK: - 播放内核：队列管理 + AVPlayer + 锁屏控制
+// MARK: - 播放内核：队列/历史管理 + AVPlayer + 锁屏控制
 @MainActor
 final class PlayerManager: ObservableObject {
     static let shared = PlayerManager()
 
     @Published var currentTrack: Track?
+    /// 当前 + 待播：queue.first 即正在播放的曲目
     @Published var queue: [Track] = []
+    /// 已播历史（最近在末尾），供「上一首」回退；超过 historyLimit 时丢弃最早的
+    @Published private(set) var history: [Track] = []
     /// 播放意图：由 player.timeControlStatus 派生（.playing / .waiting 都算"在播"），不再手工维护
     @Published private(set) var isPlaying = false
     @Published var currentTime: Double = 0
@@ -16,7 +19,12 @@ final class PlayerManager: ObservableObject {
     @Published var showFullPlayer = false
     @Published var errorText: String?
 
-    private let player = AVQueuePlayer()
+    /// 单 item 播放器：队列是我们自己管的 Swift 数组，从未用到 AVQueuePlayer 的多 item 预缓冲，
+    /// 用 AVPlayer 更诚实也更轻
+    private let player = AVPlayer()
+    /// 取流只认协议，不认具体平台：PlayerManager 不知道网易云/QQ 的存在
+    private let streamResolver: StreamResolving
+    private static let historyLimit = 100
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     /// 当前取流任务句柄：新播放/切歌时取消上一个，防止旧响应覆盖新曲目
@@ -30,8 +38,12 @@ final class PlayerManager: ObservableObject {
     /// 用户播放意图：主动播放=true，主动暂停/停止/失败=false；系统替我们暂停（来电/拔耳机）时保持不变，
     /// 用于中断结束后判断是否应恢复——不依赖"系统先暂停还是先发通知"的顺序
     private var wantsToPlay = false
+    /// 锁屏封面缓存（key = coverUrl）；inFlight 防止同一张封面重复下载
+    private var artworkCache: [String: MPMediaItemArtwork] = [:]
+    private var artworkInFlight: Set<String> = []
 
-    private init() {
+    private init(streamResolver: StreamResolving = APIClient.shared) {
+        self.streamResolver = streamResolver
         configureAudioSession()
         setupRemoteCommands()
         addPeriodicTimeObserver()
@@ -53,7 +65,7 @@ final class PlayerManager: ObservableObject {
             Task { @MainActor in self?.syncPlayState() }
         }
 
-        // 中断（来电 / Siri / 其他 app 抢占）：系统会替我们暂停；结束时若系统允许且之前在播则恢复
+        // 中断（来电 / Siri / 其他 app 抢占）：系统会替我们暂停；结束时若系统允许且用户本意是在播则恢复
         interruptionObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
         ) { [weak self] note in
@@ -85,6 +97,7 @@ final class PlayerManager: ObservableObject {
             let optionsRaw = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
             if wantsToPlay, options.contains(.shouldResume), currentTrack != nil {
+                activateAudioSession()
                 player.play()
             }
         @unknown default:
@@ -100,7 +113,7 @@ final class PlayerManager: ObservableObject {
             itemStatusObservation = nil
             loadedItem = nil
             wantsToPlay = false
-            player.removeAllItems()
+            player.replaceCurrentItem(with: nil)
             isLoadingStream = false
             errorText = item.error?.localizedDescription ?? "音频加载失败"
             syncPlayState()
@@ -112,12 +125,20 @@ final class PlayerManager: ObservableObject {
         }
     }
 
+    /// 只设类别/模式，不在此激活：激活会打断其他 app 正在放的音乐，应尽量晚（真正要出声时）再做
     private func configureAudioSession() {
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-            try AVAudioSession.sharedInstance().setActive(true)
         } catch {
             print("[Player] audio session error:", error.localizedDescription)
+        }
+    }
+
+    private func activateAudioSession() {
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+        } catch {
+            print("[Player] activate session error:", error.localizedDescription)
         }
     }
 
@@ -128,6 +149,7 @@ final class PlayerManager: ObservableObject {
         if let idx = list.firstIndex(where: { $0.id == track.id }) {
             queue = Array(list[idx...])
         }
+        history = []
         loadAndPlay(track)
     }
 
@@ -143,28 +165,40 @@ final class PlayerManager: ObservableObject {
         if isPlaying {
             player.pause()
         } else {
+            activateAudioSession()
             player.play()
         }
         syncPlayState()
         updateNowPlayingInfo()
     }
 
+    /// 下一首。queue.first 即当前曲目：把它挪进历史，再播新的队首
     func playNext(auto: Bool = false) {
         guard queue.count > 1 else {
             if auto { stop() }
             return
         }
-        queue.removeFirst()
+        let finished = queue.removeFirst()
+        appendHistory(finished)
         if let next = queue.first {
             loadAndPlay(next)
         }
     }
 
+    /// 上一首：播放超过 3 秒先回到开头（行业惯例）；否则回退到历史里的上一首
     func playPrevious() {
-        // v1 简化：不支持回退到已播完曲目，仅重播当前
-        if let cur = currentTrack {
-            loadAndPlay(cur)
+        if currentTime > 3, player.currentItem != nil {
+            seek(to: 0)
+            return
         }
+        guard let previous = history.popLast() else {
+            // 没有历史可退：重播当前
+            if let cur = currentTrack { loadAndPlay(cur) }
+            return
+        }
+        // 回退 = 把上一首插回队首；刚在听的这首顺位变成「下一首」，再按下一首能回来
+        queue.insert(previous, at: 0)
+        loadAndPlay(previous)
     }
 
     func stop() {
@@ -174,13 +208,21 @@ final class PlayerManager: ObservableObject {
         wantsToPlay = false
         itemStatusObservation = nil
         loadedItem = nil
-        player.removeAllItems()
+        history = []
+        player.replaceCurrentItem(with: nil)
         player.pause()
         currentTrack = nil
         currentTime = 0
         duration = 0
         syncPlayState()
         updateNowPlayingInfo()
+    }
+
+    private func appendHistory(_ track: Track) {
+        history.append(track)
+        if history.count > Self.historyLimit {
+            history.removeFirst(history.count - Self.historyLimit)
+        }
     }
 
     // MARK: 核心：取流并播放
@@ -197,7 +239,7 @@ final class PlayerManager: ObservableObject {
 
         loadTask = Task {
             do {
-                let url = try await APIClient.shared.streamURL(track: track)
+                let url = try await streamResolver.streamURL(track: track, level: "exhigh")
                 // 等待期间已被更新的 play/next 取代：丢弃本次结果，不动 player
                 guard !Task.isCancelled else { return }
                 // 换 item：撤掉旧 item 的状态观察，改为观察新 item（装载失败会走 handleItemStatus）
@@ -206,10 +248,10 @@ final class PlayerManager: ObservableObject {
                 itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
                     Task { @MainActor in self?.handleItemStatus(observed) }
                 }
-                player.removeAllItems()
                 player.replaceCurrentItem(with: item)
                 loadedItem = item
                 wantsToPlay = true
+                activateAudioSession()
                 player.play()
                 isLoadingStream = false
                 syncPlayState()
@@ -220,7 +262,7 @@ final class PlayerManager: ObservableObject {
                 itemStatusObservation = nil
                 loadedItem = nil
                 wantsToPlay = false
-                player.removeAllItems()
+                player.replaceCurrentItem(with: nil)
                 isLoadingStream = false
                 errorText = error.localizedDescription
                 syncPlayState()
@@ -250,35 +292,56 @@ final class PlayerManager: ObservableObject {
     func seek(to seconds: Double) {
         player.seek(to: CMTime(seconds: seconds, preferredTimescale: 100))
         currentTime = seconds
+        // 锁屏进度条是按 (elapsed, rate) 外推的，拖动后必须重写一次否则停在旧位置
+        updateNowPlayingInfo()
     }
 
     // MARK: 锁屏 Now Playing
     private func updateNowPlayingInfo() {
-        var info: [String: Any] = [:]
-        if let track = currentTrack {
-            info[MPMediaItemPropertyTitle] = track.title
-            info[MPMediaItemPropertyArtist] = track.artistsText
-            info[MPMediaItemPropertyAlbumTitle] = track.album
-            info[MPMediaItemPropertyPlaybackDuration] = duration
-            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
-            info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
-        } else {
-            info[MPNowPlayingInfoPropertyPlaybackRate] = 0.0
+        guard let track = currentTrack else {
+            // 没有在播曲目：整条撤掉，比留一个 rate=0 的空壳更干净
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: track.title,
+            MPMediaItemPropertyArtist: track.artistsText,
+            MPMediaItemPropertyAlbumTitle: track.album,
+            MPNowPlayingInfoPropertyPlaybackDuration: duration,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+        ]
+        if let cover = track.coverUrl {
+            if let artwork = artworkCache[cover] {
+                info[MPMediaItemPropertyArtwork] = artwork
+            } else if let url = URL(string: cover) {
+                fetchArtwork(from: url, forKey: cover)
+            }
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
 
-        if let cover = currentTrack?.coverUrl, let url = URL(string: cover) {
-            URLSession.shared.dataTask(with: url) { data, _, _ in
-                if let data, let image = UIImage(data: data) {
-                    let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
-                    DispatchQueue.main.async {
-                        var i = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
-                        i[MPMediaItemPropertyArtwork] = artwork
-                        MPNowPlayingInfoCenter.default().nowPlayingInfo = i
-                    }
-                }
-            }.resume()
-        }
+    /// 封面异步拉取：回来后只在本曲仍是当前曲目时写回，避免快切时把上一首的封面贴到下一首上
+    private func fetchArtwork(from url: URL, forKey key: String) {
+        guard artworkCache[key] == nil, !artworkInFlight.contains(key) else { return }
+        artworkInFlight.insert(key)
+        URLSession.shared.dataTask(with: url) { data, _, _ in
+            let artwork = data.flatMap { UIImage(data: $0) }.map { image in
+                MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                // 无论成败都先清 inFlight，失败的封面下次才有机会重试
+                self.artworkInFlight.remove(key)
+                guard let artwork else { return }
+                if self.artworkCache.count > 200 { self.artworkCache.removeAll() }
+                self.artworkCache[key] = artwork
+                guard self.currentTrack?.coverUrl == key else { return }
+                var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+                info[MPMediaItemPropertyArtwork] = artwork
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+            }
+        }.resume()
     }
 
     // MARK: 线控（耳机/锁屏按钮）

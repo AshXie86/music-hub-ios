@@ -24,8 +24,14 @@ enum APIError: LocalizedError {
     }
 }
 
+// MARK: - 取流抽象
+/// 播放内核只认这个协议，不知道平台数量；平台差异全部封在 APIClient.streamURL 的 switch 里
+protocol StreamResolving {
+    func streamURL(track: Track, level: String) async throws -> URL
+}
+
 // MARK: - 服务端 API 客户端（契约见 music-aggregator-design.md §3）
-final class APIClient {
+final class APIClient: StreamResolving {
     static let shared = APIClient()
 
     private var baseURL: String {
@@ -113,9 +119,13 @@ final class APIClient {
         return list
     }
 
-    /// 取流：返回 302 后的真实音频 URL 交给 AVPlayer
+    /// 取流：返回 302 后的真实音频 URL 交给 AVPlayer。按来源平台分发——这是客户端唯一必须知道平台的地方
     func streamURL(track: Track, level: String = "exhigh") async throws -> URL {
-        let path = "/api/netease/track/\(track.trackId)/stream"
+        let path: String
+        switch track.source {
+        case .netease:
+            path = "/api/netease/track/\(track.trackId)/stream"
+        }
         guard var comps = URLComponents(string: baseURL + path) else { throw APIError.notConfigured }
         comps.queryItems = [URLQueryItem(name: "level", value: level)]
         guard let url = comps.url else { throw APIError.notConfigured }

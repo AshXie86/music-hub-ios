@@ -7,10 +7,16 @@ struct APIEnvelope<T: Decodable>: Decodable {
     let message: String?
 }
 
+// MARK: - 来源平台
+/// v1 仅网易云。接入新平台时在这里加 case，编译器会在所有 switch 处提醒补齐分发逻辑
+enum TrackSource: String, Codable {
+    case netease
+}
+
 // MARK: - 统一曲目模型（与服务端契约一致）
 struct Track: Identifiable, Decodable {
-    var id: String { "\(source)-\(trackId)" }
-    let source: String
+    var id: String { "\(source.rawValue)-\(trackId)" }
+    let source: TrackSource
     let trackId: String
     let title: String
     let artists: [String]
@@ -28,8 +34,8 @@ struct Track: Identifiable, Decodable {
 }
 
 struct PlaylistSummary: Identifiable, Decodable {
-    var id: String { "\(source)-\(playlistId)" }
-    let source: String
+    var id: String { "\(source.rawValue)-\(playlistId)" }
+    let source: TrackSource
     let playlistId: String
     let name: String
     let trackCount: Int

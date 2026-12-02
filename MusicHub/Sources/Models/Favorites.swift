@@ -9,6 +9,9 @@ final class FavoriteEntry {
     var trackId: String
     var title: String
     var artistsText: String
+    /// 艺人数组（新字段）。老记录为空数组，此时 toTrack() 退回按 artistsText 拆分。
+    /// 只增不改，是为了让既有 SwiftData 存储走轻量迁移而不是打不开
+    var artists: [String] = []
     var album: String
     var durationMs: Int
     var isVip: Bool
@@ -18,10 +21,11 @@ final class FavoriteEntry {
 
     init(from track: Track) {
         self.trackKey = track.id
-        self.source = track.source
+        self.source = track.source.rawValue
         self.trackId = track.trackId
         self.title = track.title
         self.artistsText = track.artistsText
+        self.artists = track.artists
         self.album = track.album
         self.durationMs = track.durationMs
         self.isVip = track.isVip
@@ -32,10 +36,11 @@ final class FavoriteEntry {
 
     func toTrack() -> Track {
         Track(
-            source: source,
+            // 老记录 source 一定是 netease（v1 只有这一个来源）
+            source: TrackSource(rawValue: source) ?? .netease,
             trackId: trackId,
             title: title,
-            artists: artistsText.split(separator: " / ").map(String.init),
+            artists: artists.isEmpty ? artistsText.split(separator: " / ").map(String.init) : artists,
             album: album,
             durationMs: durationMs,
             isVip: isVip,
