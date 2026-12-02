@@ -332,8 +332,11 @@ struct LyricsView: View {
                     LazyVStack(alignment: .leading, spacing: 20) {
                         ForEach(Array(zip(lineIDs, lines)), id: \.0) { lineID, line in
                             VStack(alignment: .leading, spacing: 4) {
+                                // 统一字号（Apple Music 式）：所有行同尺寸，仅用字重与亮度区分当前行，
+                                // 从根源上消除字号切换导致的行高跳变
                                 Text(line.text)
-                                    .font(lineID == currentLine ? .title3.weight(.semibold) : .body)
+                                    .font(.title3)
+                                    .fontWeight(lineID == currentLine ? .bold : .regular)
                                     .foregroundStyle(lineID == currentLine ? Color.primary : Color.secondary)
                                 if let tr = translations[LyricsParser.timeKey(line.time)], !tr.isEmpty {
                                     Text(tr).font(.footnote).foregroundStyle(.secondary)
@@ -370,10 +373,29 @@ struct LyricsView: View {
                     didInitialScroll = true
                     DispatchQueue.main.async { proxy.scrollTo(newValue, anchor: .center) }
                 } else {
-                    // 时长贴住进度回调节奏（0.5s），相邻两段滚动首尾相接，视觉上连续滑行
-                    withAnimation(.easeInOut(duration: 0.48)) { proxy.scrollTo(newValue, anchor: .center) }
+                    scheduleScroll(newValue, proxy: proxy)
                 }
             }
+        }
+    }
+
+    /// 方案 B 连续滚动：每行滑到锚定位的动画时长 = 该行的净时长（到下一行为止）
+    /// 减去检测延迟（进度每 0.5s 更新，行可能已开始了 lag 秒），线性动画首尾相接 → 匀速传送带。
+    /// seek 后 lag 变大、时长自动收缩，0.2s 内快速归位；暂停时不产生新调度，无需特判
+    private func scheduleScroll(_ lineID: Int, proxy: ScrollViewProxy) {
+        guard lines.indices.contains(lineID) else { return }
+        let start = lines[lineID].time
+        let span: Double
+        if lineID + 1 < lines.count {
+            // 行净时长；超长间隔（间奏）封顶 8s：滑到位后停住等下一行
+            span = min(max(0.3, lines[lineID + 1].time - start), 8)
+        } else {
+            span = 4  // 最后一行按 4s 滑到位
+        }
+        let lag = min(max(player.currentTime - start, 0), span)
+        let duration = max(0.2, span - lag)
+        withAnimation(.linear(duration: duration)) {
+            proxy.scrollTo(lineID, anchor: .center)
         }
     }
 
