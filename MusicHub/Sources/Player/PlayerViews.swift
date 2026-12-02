@@ -150,7 +150,13 @@ struct FullPlayerView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
+                .contentShape(Rectangle())
                 .padding(.horizontal, 32)
+                .onTapGesture {
+                    // 歌词模式下点歌名区域返回封面（用户的自然直觉）；
+                    // 封面模式下不响应，避免误触切走。星星按钮有自己的手势，优先级更高不受影响
+                    if showLyrics { toggleLyrics() }
+                }
 
                 // 进度条
                 VStack(spacing: 4) {
@@ -345,6 +351,18 @@ struct LyricsView: View {
                     .animation(.spring(response: 0.35, dampingFraction: 0.8), value: currentLine)
                 }
             }
+            // 顶部/底部渐进淡出（Apple Music 同款），消除歌词贴近边缘时的硬截断感
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0),
+                        .init(color: .black, location: 0.10),
+                        .init(color: .black, location: 0.90),
+                        .init(color: .clear, location: 1),
+                    ],
+                    startPoint: .top, endPoint: .bottom
+                )
+            )
             .onChange(of: currentLine, initial: true) { _, newValue in
                 guard let newValue else { return }
                 if !didInitialScroll {
