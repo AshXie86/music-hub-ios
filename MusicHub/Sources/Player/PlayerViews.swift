@@ -315,7 +315,8 @@ struct LyricsView: View {
     // 双字号策略：有翻译时 20pt（title3），无翻译时 1.5 倍 30pt，行高同步加大避免整页空旷
     private var hasAnyTranslation: Bool { translations.values.contains { !$0.isEmpty } }
     private var lyricFontSize: CGFloat { hasAnyTranslation ? 20 : 30 }
-    private var rowH: CGFloat { hasAnyTranslation ? 72 : 96 }
+    // 行高恒定：字号放大 1.5 倍时行高不再同步放大（30pt 两行折行 ~71pt，72 行高恰好容纳）
+    private let rowH: CGFloat = 72
 
     var body: some View {
         Group {
@@ -393,6 +394,9 @@ struct LyricsView: View {
             Text(lines[i].text)
                 .font(.system(size: lyricFontSize))
                 .fontWeight(isCurrent ? .bold : .regular)
+                // 字重是离散属性，禁止任何动画域（位置弹簧/景深弹簧）对它插值——
+                // 两种动画抢同一属性会导致粗体短暂失效又弹回的"抽搐"（真机反馈修复）
+                .transaction { $0.animation = nil }
                 .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
                 .lineLimit(2)
             if let tr = translations[LyricsParser.timeKey(lines[i].time)], !tr.isEmpty {
