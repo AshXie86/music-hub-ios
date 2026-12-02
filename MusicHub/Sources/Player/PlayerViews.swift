@@ -159,6 +159,41 @@ struct FullPlayerView: View {
                     if showLyrics { toggleLyrics() }
                 }
 
+                // 音质：放在标题与进度条之间（进度条/播放模块随之下移）；
+                // 无损与 Hi-Res 为付费权益档位，按钮切换为黑金"尊贵款"，其余档位常规材质
+                Menu {
+                    ForEach(AudioQuality.allCases) { q in
+                        Button {
+                            quality = q
+                            player.applyQuality(q)
+                        } label: {
+                            HStack {
+                                Text("\(q.displayName) · \(q.detail)")
+                                if q == quality { Image(systemName: "checkmark") }
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "waveform")
+                        Text(quality.displayName)
+                    }
+                    .font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(isPremiumQuality ? AnyShapeStyle(goldGradient) : AnyShapeStyle(Color.primary))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background {
+                    if isPremiumQuality {
+                        Capsule().fill(Color.black.opacity(0.88))
+                            .overlay(Capsule().strokeBorder(goldGradient, lineWidth: 0.8))
+                    } else {
+                        Capsule().fill(.ultraThinMaterial)
+                    }
+                }
+                // 取流进行中忽略切换：loadAndPlay 的进度清零会让回跳错位
+                .disabled(player.isLoadingStream)
+
                 // 进度条
                 VStack(spacing: 4) {
                     Slider(
@@ -206,32 +241,6 @@ struct FullPlayerView: View {
                     .opacity(player.queue.count < 2 ? 0.4 : 1)
                 }
 
-                // 音质：切换后立即重取当前曲目，从当前进度继续播放
-                Menu {
-                    ForEach(AudioQuality.allCases) { q in
-                        Button {
-                            quality = q
-                            player.applyQuality(q)
-                        } label: {
-                            HStack {
-                                Text("\(q.displayName) · \(q.detail)")
-                                if q == quality { Image(systemName: "checkmark") }
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "waveform")
-                        Text(quality.displayName)
-                    }
-                    .font(.caption.weight(.medium))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(.ultraThinMaterial, in: Capsule())
-                }
-                // 取流进行中忽略切换：loadAndPlay 的进度清零会让回跳错位
-                .disabled(player.isLoadingStream)
-
                 if let error = player.errorText {
                     Text(error).font(.caption).foregroundStyle(.red)
                         .padding(.horizontal, 24)
@@ -250,6 +259,23 @@ struct FullPlayerView: View {
 
     private var playIcon: String {
         player.isLoadingStream ? "circle.dotted" : (player.isPlaying ? "pause.fill" : "play.fill")
+    }
+
+    /// 无损与 Hi-Res 是付费权益档位，按钮用黑金配色突出"尊贵感"
+    private var isPremiumQuality: Bool {
+        quality == .lossless || quality == .hires
+    }
+
+    /// 黑金款的金色渐变（亮金 → 深金 → 亮金），文字与描边共用
+    private var goldGradient: LinearGradient {
+        LinearGradient(
+            colors: [
+                Color(red: 0.92, green: 0.76, blue: 0.38),
+                Color(red: 0.72, green: 0.55, blue: 0.20),
+                Color(red: 0.95, green: 0.82, blue: 0.48),
+            ],
+            startPoint: .topLeading, endPoint: .bottomTrailing
+        )
     }
 
     /// 封面 ↔ 歌词页的切换动画：弹性曲线，比线性 ease 更接近 Apple Music 的手感
