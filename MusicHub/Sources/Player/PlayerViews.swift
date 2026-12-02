@@ -160,7 +160,7 @@ struct FullPlayerView: View {
                 }
 
                 // 音质：放在标题与进度条之间（进度条/播放模块随之下移）；
-                // 无损与 Hi-Res 为付费权益档位，按钮切换为黑金"尊贵款"，其余档位常规材质
+                // 无损与 Hi-Res 为付费权益档位，仅字体切换为金色渐变，底色描边维持常规材质
                 Menu {
                     ForEach(AudioQuality.allCases) { q in
                         Button {
@@ -183,14 +183,7 @@ struct FullPlayerView: View {
                 .foregroundStyle(isPremiumQuality ? AnyShapeStyle(goldGradient) : AnyShapeStyle(Color.primary))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background {
-                    if isPremiumQuality {
-                        Capsule().fill(Color.black.opacity(0.88))
-                            .overlay(Capsule().strokeBorder(goldGradient, lineWidth: 0.8))
-                    } else {
-                        Capsule().fill(.ultraThinMaterial)
-                    }
-                }
+                .background(.ultraThinMaterial, in: Capsule())
                 // 取流进行中忽略切换：loadAndPlay 的进度清零会让回跳错位
                 .disabled(player.isLoadingStream)
 
@@ -266,7 +259,7 @@ struct FullPlayerView: View {
         quality == .lossless || quality == .hires
     }
 
-    /// 黑金款的金色渐变（亮金 → 深金 → 亮金），文字与描边共用
+    /// 金色渐变（亮金 → 深金 → 亮金）：无损/Hi-Res 档位的文字色
     private var goldGradient: LinearGradient {
         LinearGradient(
             colors: [
